@@ -884,6 +884,10 @@
     }
   }
 
+  window.addEventListener('pointerup', () => {
+    if (!document.fullscreenElement) lockLandscape();
+  }, { passive: true });
+
   // ---------- USERNAME GENERATOR ----------
   function generateNpcUsername(usedSet) {
     for (let attempt = 0; attempt < 30; attempt++) {
@@ -5454,8 +5458,7 @@
     try {
       const arOk = await navigator.xr.isSessionSupported('immersive-ar');
       if (arOk) { state.xrSupported = true; state.xrMode = 'immersive-ar'; state.xrError = ''; return true; }
-      const vrOk = await navigator.xr.isSessionSupported('immersive-vr');
-      if (vrOk) { state.xrSupported = true; state.xrMode = 'immersive-vr'; state.xrError = ''; return true; }
+      // Do NOT fall back to immersive-vr (that opens Google Cardboard on Android Chrome!)
       state.xrSupported = false;
       state.xrMode = null;
       state.xrError = 'NO ARCORE';
@@ -5480,34 +5483,19 @@
       refreshMenuUI();
       return;
     }
-    // IMPORTANT: Call requestSession() IMMEDIATELY with NO prior await so Chrome keeps the user gesture!
-    const mode = state.xrMode || 'immersive-ar';
-    const opts = { optionalFeatures: ['local-floor', 'bounded-floor'] };
+    // IMPORTANT: ONLY request immersive-ar (ARCore 6DoF), never immersive-vr (Google Cardboard!).
+    const opts = { optionalFeatures: ['local-floor'] };
     try {
-      activeXrSession = await navigator.xr.requestSession(mode, opts);
+      activeXrSession = await navigator.xr.requestSession('immersive-ar', opts);
     } catch (firstErr) {
-      // Fallback: if immersive-ar was rejected, try immersive-vr without awaiting isSessionSupported
-      if (mode === 'immersive-ar') {
-        try {
-          activeXrSession = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
-        } catch (secondErr) {
-          const name = (secondErr && secondErr.name) || (firstErr && firstErr.name) || 'BLOCKED';
-          state.xrError = name.replace('Error', '').toUpperCase().slice(0, 10);
-          state.xrEnabled = false;
-          renderer.xr.enabled = false;
-          showBanner(`WEBXR FAILED: ${name}`, 3.2);
-          refreshMenuUI();
-          return;
-        }
-      } else {
-        const name = (firstErr && firstErr.name) || 'BLOCKED';
-        state.xrError = name.replace('Error', '').toUpperCase().slice(0, 10);
-        state.xrEnabled = false;
-        renderer.xr.enabled = false;
-        showBanner(`WEBXR FAILED: ${name}`, 3.2);
-        refreshMenuUI();
-        return;
-      }
+      const name = (firstErr && firstErr.name) || 'BLOCKED';
+      const msg = (firstErr && firstErr.message) ? ` - ${firstErr.message.slice(0, 42)}` : '';
+      state.xrError = name === 'NotSupportedError' ? 'NO ARCORE' : name.replace('Error', '').toUpperCase().slice(0, 10);
+      state.xrEnabled = false;
+      renderer.xr.enabled = false;
+      showBanner(`ARCore FAILED: ${name}${msg}`, 4.0);
+      refreshMenuUI();
+      return;
     }
 
     try {
