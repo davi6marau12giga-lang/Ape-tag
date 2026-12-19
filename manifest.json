@@ -1,0 +1,9 @@
+{
+  "name": "Ape Tag VR",
+  "short_name": "Ape Tag",
+  "start_url": "./index.html",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#04070c",
+  "theme_color": "#04070c"
+}
