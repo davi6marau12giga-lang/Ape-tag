@@ -5,6 +5,11 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <title>APE TAG // Offline VR Monke Tag</title>
+<link rel="manifest" href="manifest.json" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="theme-color" content="#04070c" />
 <style>
   :root {
     --neon: #5cff9d;
@@ -315,7 +320,6 @@
     <button class="menu-btn" data-action="map">MAP <span class="val" id="val-map">JUNGLE</span></button>
     <button class="menu-btn" data-action="customize">CUSTOMIZE <span class="val">RIG &rarr;</span></button>
     <button class="menu-btn" data-action="gyro">GYROSCOPE <span class="val" id="val-gyro">OFF</span></button>
-    <button class="menu-btn" data-action="ar">AR CAMERA <span class="val" id="val-ar">OFF</span></button>
     <button class="menu-btn" data-action="body">BODY TRACK <span class="val" id="val-body">ON</span></button>
     <button class="menu-btn" data-action="webxr">WEBXR 6DOF <span class="val" id="val-webxr">OFF</span></button>
 
@@ -506,6 +510,8 @@
     arEnabled: false,
     xrEnabled: false,
     xrSupported: false,
+    xrMode: null,
+    xrError: '',
     xrOffsetX: 0,
     xrOffsetY: 0,
     xrOffsetZ: 0,
@@ -867,6 +873,12 @@
   }
 
   function lockLandscape() {
+    const el = document.documentElement;
+    if (!document.fullscreenElement && el.requestFullscreen) {
+      el.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+    } else if (!document.fullscreenElement && el.webkitRequestFullscreen) {
+      try { el.webkitRequestFullscreen(); } catch (_e) {}
+    }
     if (screen.orientation && screen.orientation.lock) {
       screen.orientation.lock('landscape').catch(() => {});
     }
@@ -3964,7 +3976,7 @@
     if (bEl) bEl.textContent = state.bodyTrackEnabled ? 'ON' : 'OFF';
     const xrEl = document.getElementById('val-webxr');
     if (xrEl) {
-      xrEl.textContent = state.xrEnabled ? 'ON' : (state.xrSupported ? 'OFF' : (navigator.xr ? 'CHECK' : 'NO XR'));
+      xrEl.textContent = state.xrEnabled ? 'ON' : (state.xrSupported ? 'OFF' : (state.xrError || (navigator.xr ? 'OFF' : 'NO XR')));
     }
     sbsDivider.style.display = state.sbs ? 'block' : 'none';
     updateHudForMode();
@@ -5435,16 +5447,23 @@
   async function probeWebXRSupport() {
     if (!navigator.xr || !navigator.xr.isSessionSupported) {
       state.xrSupported = false;
+      state.xrMode = null;
+      state.xrError = 'NO XR';
       return false;
     }
     try {
       const arOk = await navigator.xr.isSessionSupported('immersive-ar');
-      if (arOk) { state.xrSupported = true; return true; }
+      if (arOk) { state.xrSupported = true; state.xrMode = 'immersive-ar'; state.xrError = ''; return true; }
       const vrOk = await navigator.xr.isSessionSupported('immersive-vr');
-      state.xrSupported = !!vrOk;
-      return !!vrOk;
-    } catch (_e) {
+      if (vrOk) { state.xrSupported = true; state.xrMode = 'immersive-vr'; state.xrError = ''; return true; }
       state.xrSupported = false;
+      state.xrMode = null;
+      state.xrError = 'NO ARCORE';
+      return false;
+    } catch (e) {
+      state.xrSupported = false;
+      state.xrMode = null;
+      state.xrError = 'ERR';
       return false;
     }
   }
@@ -5455,26 +5474,45 @@
       try { await activeXrSession.end(); } catch (_e) {}
       return;
     }
-    if (!navigator.xr || !navigator.xr.isSessionSupported) {
-      showBanner('WEBXR NEEDS CHROME + HTTPS (ARCORE PHONE)', 2.8);
+    if (!navigator.xr || !navigator.xr.requestSession) {
+      showBanner('WEBXR NEEDS CHROME + HTTPS (ARCORE PHONE)', 3.0);
+      state.xrError = 'NO XR';
+      refreshMenuUI();
       return;
     }
+    // IMPORTANT: Call requestSession() IMMEDIATELY with NO prior await so Chrome keeps the user gesture!
+    const mode = state.xrMode || 'immersive-ar';
+    const opts = { optionalFeatures: ['local-floor', 'bounded-floor'] };
     try {
-      let mode = null;
-      if (await navigator.xr.isSessionSupported('immersive-ar')) mode = 'immersive-ar';
-      else if (await navigator.xr.isSessionSupported('immersive-vr')) mode = 'immersive-vr';
-      if (!mode) {
-        showBanner('WEBXR NOT SUPPORTED ON THIS DEVICE', 2.8);
+      activeXrSession = await navigator.xr.requestSession(mode, opts);
+    } catch (firstErr) {
+      // Fallback: if immersive-ar was rejected, try immersive-vr without awaiting isSessionSupported
+      if (mode === 'immersive-ar') {
+        try {
+          activeXrSession = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
+        } catch (secondErr) {
+          const name = (secondErr && secondErr.name) || (firstErr && firstErr.name) || 'BLOCKED';
+          state.xrError = name.replace('Error', '').toUpperCase().slice(0, 10);
+          state.xrEnabled = false;
+          renderer.xr.enabled = false;
+          showBanner(`WEBXR FAILED: ${name}`, 3.2);
+          refreshMenuUI();
+          return;
+        }
+      } else {
+        const name = (firstErr && firstErr.name) || 'BLOCKED';
+        state.xrError = name.replace('Error', '').toUpperCase().slice(0, 10);
+        state.xrEnabled = false;
+        renderer.xr.enabled = false;
+        showBanner(`WEBXR FAILED: ${name}`, 3.2);
+        refreshMenuUI();
         return;
       }
-      const opts = {
-        optionalFeatures: ['local-floor', 'bounded-floor', 'dom-overlay'],
-      };
-      if (mode === 'immersive-ar') {
-        opts.domOverlay = { root: document.body };
-      }
-      activeXrSession = await navigator.xr.requestSession(mode, opts);
+    }
+
+    try {
       state.xrEnabled = true;
+      state.xrError = '';
       xrOriginPos = null;
       state.xrOffsetX = 0;
       state.xrOffsetY = 0;
@@ -5496,10 +5534,10 @@
         xrRefSpace = await activeXrSession.requestReferenceSpace('local');
       }
 
-      // Keep hand tracking alive if camera sharing is allowed (never crash if ARCore locks camera)
+      // Keep green ruler + cyan tip hand tracking alive if browser allows camera sharing
       if (!state.arEnabled && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
         toggleArCamera().catch(() => {
-          showBanner('WEBXR 6DOF ON! (CAM LOCKED BY ARCORE)', 2.6);
+          showBanner('WEBXR 6DOF ON! (CAM LOCKED BY ARCORE)', 2.4);
         });
       }
 
@@ -5520,16 +5558,13 @@
         requestAnimationFrame(animate);
       });
 
-      // Switch smoothly to Three.js XR animation loop
       xrActiveLoop = true;
       renderer.setAnimationLoop((time, frame) => {
         if (frame && xrRefSpace) {
           const pose = frame.getViewerPose(xrRefSpace);
           if (pose && pose.transform) {
             const p = pose.transform.position;
-            if (!xrOriginPos) {
-              xrOriginPos = { x: p.x, y: p.y, z: p.z };
-            }
+            if (!xrOriginPos) xrOriginPos = { x: p.x, y: p.y, z: p.z };
             state.xrOffsetX = THREE.MathUtils.clamp(p.x - xrOriginPos.x, -3.5, 3.5);
             state.xrOffsetY = THREE.MathUtils.clamp(p.y - xrOriginPos.y, -0.78, 0.60);
             state.xrOffsetZ = THREE.MathUtils.clamp(p.z - xrOriginPos.z, -3.5, 3.5);
@@ -5541,11 +5576,13 @@
       refreshMenuUI();
       showBanner('WEBXR 6DOF ON! BLUE SKY + TRUE HEAD TRACKING', 2.4);
     } catch (err) {
+      if (activeXrSession) { try { await activeXrSession.end(); } catch (_e) {} }
       activeXrSession = null;
       state.xrEnabled = false;
       renderer.xr.enabled = false;
       const name = err && err.name ? err.name : 'ERR';
-      showBanner(`WEBXR BLOCKED (${name}) — USE CHROME + HTTPS`, 3.0);
+      state.xrError = name.replace('Error', '').toUpperCase().slice(0, 10);
+      showBanner(`WEBXR ERR: ${name}`, 3.2);
       refreshMenuUI();
     }
   }
